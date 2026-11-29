@@ -1,4 +1,6 @@
+using SubTru.Api.Platform.Observability;
 using System.Net;
+using System.Net.Http.Json;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -9,7 +11,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
-using SubTru.Api.Features.Webhooks.Google;
 using SubTru.Domain.Subscriptions;
 using SubTru.Infrastructure.Providers.Google;
 using SubTru.Infrastructure.Persistence.Postgres.Subscriptions;
@@ -32,12 +33,26 @@ public sealed class GoogleWebhookEndpointTests : IClassFixture<GoogleWebhookWebA
         _client = factory.CreateClient();
     }
 
-    [Fact]
-    public async Task PostGoogleWebhook_InvalidWebhookKey_ReturnsOk()
+    [Theory]
+    [InlineData("invalid-key")]
+    [InlineData("subtru_wh_unknown.secret")]
+    public async Task PostGoogleWebhook_UnresolvedWebhookKey_ReturnsOkAndLogsFingerprint(string webhookKey)
     {
-        var response = await _client.PostAsync("/webhooks/google/invalid-key", CreateJsonContent(new { }));
+        using var logs = new CapturingLoggerProvider();
+        using var app = _factory.WithWebHostBuilder(builder =>
+            builder.ConfigureLogging(logging => logging.AddProvider(logs)));
+        using var client = app.CreateClient();
+        using var response = await client.PostAsJsonAsync($"/webhooks/google/{webhookKey}", new { });
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Empty(await response.Content.ReadAsStringAsync());
+        var rejection = Assert.Single(logs.Entries.Where(entry =>
+            entry.Category == "SubTru.GoogleWebhook" &&
+            entry.State.TryGetValue("ErrorCode", out var code) && Equals(code, "invalid_webhook_key")));
+        Assert.Equal(LogLevel.Warning, rejection.Level);
+        Assert.Equal(LogSanitizer.Fingerprint(webhookKey), rejection.State["WebhookKeyFingerprint"]);
+        Assert.DoesNotContain(webhookKey, rejection.Message);
+        Assert.DoesNotContain(rejection.State.Values, value => Equals(value, webhookKey));
     }
 
     [Fact]
