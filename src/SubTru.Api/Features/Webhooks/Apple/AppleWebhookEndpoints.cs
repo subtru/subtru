@@ -44,7 +44,10 @@ public static class AppleWebhookEndpoints
             var webhookKeyInfo = await webhookKeyRepository.GetByKeyAsync(webhookKey, ProviderName, ct);
             if (webhookKeyInfo is null)
             {
-                logger.LogWarning("Apple webhook called with invalid or inactive webhook key.");
+                logger.LogWarning(
+                    "Apple webhook rejected. error_code={ErrorCode} webhook_key_fingerprint={WebhookKeyFingerprint}",
+                    "invalid_webhook_key",
+                    LogSanitizer.Fingerprint(webhookKey));
                 return Results.Ok();
             }
 

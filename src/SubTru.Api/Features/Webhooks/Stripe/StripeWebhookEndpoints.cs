@@ -42,7 +42,7 @@ public static class StripeWebhookEndpoints
             if (string.IsNullOrWhiteSpace(webhookKey))
             {
                 logger.LogWarning("Stripe webhook called with empty webhook key.");
-                return Results.BadRequest(new { error = "missing_webhook_key" });
+                return Results.Ok();
             }
 
             // Look up webhook key to get project context and signing secret
@@ -50,9 +50,10 @@ public static class StripeWebhookEndpoints
             if (webhookKeyInfo is null)
             {
                 logger.LogWarning(
-                    "Stripe webhook called with invalid or inactive webhook key. webhook_key_fingerprint={WebhookKeyFingerprint}",
+                    "Stripe webhook rejected. error_code={ErrorCode} webhook_key_fingerprint={WebhookKeyFingerprint}",
+                    "invalid_webhook_key",
                     LogSanitizer.Fingerprint(webhookKey));
-                return Results.NotFound(new { error = "invalid_webhook_key" });
+                return Results.Ok();
             }
 
             var projectId = webhookKeyInfo.ProjectId;
