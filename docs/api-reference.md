@@ -510,7 +510,7 @@ A failed event records a code in `errorCode`:
 
 ### Retry behavior
 
-SubTru classifies each webhook failure as retryable or terminal. A retryable failure returns `503 Service Unavailable` so the provider delivers the event again, and the event can succeed on a later attempt without any action from you. A terminal failure returns `200 OK` so the provider stops retrying, and the event stays `failed` until you correct the cause and the provider sends a new event.
+Providers will resend an event to SubTru on a schedule until they receive a 200 response or until their maximum number of retries is exceeded. SubTru classifies webhook failures as retryable or terminal. Retryable failures typically return `4xx` or `5xx` responses to the provider so they will resend the event. Successfully processed events and failures that cannot be fixed by retrying return `200 OK` so the provider will stop sending the event.
 
 ### Error codes
 
