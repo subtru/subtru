@@ -13,5 +13,6 @@ public sealed record NormalizedSubscription(
     DateTimeOffset CurrentPeriodEnd,
     DateTimeOffset? AccessEndsAt,
     bool CancelAtPeriodEnd,
-    DateTimeOffset? ProviderEventCreatedAt = null
+    DateTimeOffset? ProviderEventCreatedAt = null,
+    DateTimeOffset? ImportedAt = null
 );
