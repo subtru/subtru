@@ -424,6 +424,24 @@ public sealed class AppleSubscriptionMapperTests
         Assert.Equal(expectedErrorCode, decision.ErrorCode);
     }
 
+    [Fact]
+    public void TryMapAutoRenewableSubscription_InvalidAppAccountTokenRejectsStoredFallback()
+    {
+        var notification = CreateNotification(appAccountToken: "invalid-token");
+
+        var result = AppleSubscriptionMapper.TryMapAutoRenewableSubscription(
+            notification,
+            TestProjectId,
+            SubscriptionEnvironment.Production,
+            out var normalized,
+            out var error,
+            importedExternalUserId: "imported-user");
+
+        Assert.False(result);
+        Assert.Null(normalized);
+        Assert.Equal("missing_or_invalid_app_account_token", error);
+    }
+
     private static AppleTrustedNotification CreateNotification(
         string notificationType = "DID_RENEW",
         string? subtype = null,

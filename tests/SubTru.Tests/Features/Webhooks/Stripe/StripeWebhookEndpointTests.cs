@@ -31,6 +31,7 @@ public sealed class StripeWebhookEndpointTests : IClassFixture<StripeWebhookWebA
     public StripeWebhookEndpointTests(StripeWebhookWebApplicationFactory factory)
     {
         _factory = factory;
+        _factory.ImportedSubscriptions.Users.Clear();
         _client = factory.CreateClient();
     }
 
@@ -157,6 +158,8 @@ public sealed class StripeWebhookEndpointTests : IClassFixture<StripeWebhookWebA
             {
                 services.RemoveAll<IProcessedEventRepository>();
                 services.RemoveAll<ISubscriptionWriteRepository>();
+            services.RemoveAll<ISubscriptionReadRepository>();
+            services.AddSingleton<ISubscriptionReadRepository>(_factory.ImportedSubscriptions);
                 services.AddSingleton<IProcessedEventRepository, AlwaysProcessedEventRepository>();
                 services.AddSingleton<ISubscriptionWriteRepository, ThrowingSubscriptionWriteRepository>();
             }));
@@ -319,6 +322,26 @@ public sealed class StripeWebhookEndpointTests : IClassFixture<StripeWebhookWebA
         return request;
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PostStripeWebhook_ImportedSubscriptionUsesProviderUserWithStoredFallback(bool missingMetadata)
+    {
+        const string subscriptionId = "sub_imported";
+        _factory.ImportedSubscriptions.Users[subscriptionId] = new("application-user", DateTimeOffset.UtcNow);
+        var timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var providerUserId = Guid.NewGuid();
+        var payload = JsonSerializer.SerializeToNode(SubscriptionObject(providerUserId, timestamp, subscriptionId))!.AsObject();
+        if (missingMetadata) payload.Remove("metadata");
+        var eventId = "evt_imported_" + Guid.NewGuid().ToString("N");
+        using var request = CreateRequest(eventId, StripeConfiguration.ApiVersion, timestamp, "customer.subscription.updated", payload);
+        using var response = await _client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var log = Assert.Single(_factory.EventLog.Writes.Where(w => w.EventId == eventId));
+        Assert.Equal("success", log.Status);
+        Assert.Equal(missingMetadata ? "application-user" : providerUserId.ToString("D"), log.ExternalUserId);
+    }
+
     private static object SubscriptionObject(
         Guid externalUserId,
         long timestamp,
@@ -378,6 +401,7 @@ public sealed class StripeWebhookEndpointTests : IClassFixture<StripeWebhookWebA
 }
 public sealed class StripeWebhookWebApplicationFactory : WebApplicationFactory<Program>
 {
+    internal TestImportedSubscriptionReadRepository ImportedSubscriptions { get; } = new();
     internal FakeStripeWebhookEventLogRepository EventLog { get; } = new();
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -404,6 +428,8 @@ public sealed class StripeWebhookWebApplicationFactory : WebApplicationFactory<P
             services.RemoveAll<IProcessedEventRepository>();
             services.RemoveAll<IWebhookEventLogRepository>();
             services.RemoveAll<ISubscriptionWriteRepository>();
+            services.RemoveAll<ISubscriptionReadRepository>();
+            services.AddSingleton<ISubscriptionReadRepository>(ImportedSubscriptions);
 
             services.AddScoped<IWebhookKeyRepository, FakeStripeWebhookKeyRepository>();
             services.AddScoped<IProcessedEventRepository, FakeStripeProcessedEventRepository>();

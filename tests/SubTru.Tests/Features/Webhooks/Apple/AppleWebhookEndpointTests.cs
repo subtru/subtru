@@ -27,6 +27,7 @@ public sealed class AppleWebhookEndpointTests : IClassFixture<AppleWebhookWebApp
     public AppleWebhookEndpointTests(AppleWebhookWebApplicationFactory factory)
     {
         _factory = factory;
+        _factory.ImportedSubscriptions.Users.Clear();
         _factory.WebhookEventLogRepository.Reset();
         _client = factory.CreateClient();
     }
@@ -212,6 +213,30 @@ public sealed class AppleWebhookEndpointTests : IClassFixture<AppleWebhookWebApp
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
+    [Theory]
+    [InlineData("valid", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")]
+    [InlineData("missing-user", "application-user")]
+    public async Task PostAppleWebhook_ImportedSubscriptionUsesProviderUserWithStoredFallback(string payload, string expectedUserId)
+    {
+        _factory.ImportedSubscriptions.Users["1000000123456789"] = new("application-user", DateTimeOffset.UtcNow);
+        using var response = await _client.PostAsJsonAsync("/webhooks/apple/subtru_wh_test.secret", new { signedPayload = payload });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var log = Assert.Single(_factory.WebhookEventLogRepository.Models.Where(m => m.Status == "success"));
+        Assert.Equal(expectedUserId, log.ExternalUserId);
+        Assert.Equal("1000000123456789", log.ProviderSubscriptionId);
+    }
+
+    [Fact]
+    public async Task PostAppleWebhook_ImportedSubscriptionUsesProviderUuidCasing()
+    {
+        const string importedUser = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
+        _factory.ImportedSubscriptions.Users["1000000123456789"] = new(importedUser, DateTimeOffset.UtcNow);
+        using var response = await _client.PostAsJsonAsync("/webhooks/apple/subtru_wh_test.secret", new { signedPayload = "valid" });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var log = Assert.Single(_factory.WebhookEventLogRepository.Models.Where(m => m.Status == "success"));
+        Assert.Equal("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", log.ExternalUserId);
+    }
+
     [Fact]
     public async Task PostAppleWebhook_MissingEnvironmentEvidence_ReturnsOkWithoutPersisting()
     {
@@ -223,6 +248,7 @@ public sealed class AppleWebhookEndpointTests : IClassFixture<AppleWebhookWebApp
 
 public sealed class AppleWebhookWebApplicationFactory : WebApplicationFactory<Program>
 {
+    internal TestImportedSubscriptionReadRepository ImportedSubscriptions { get; } = new();
     internal FakeAppleWebhookEventLogRepository WebhookEventLogRepository { get; } = new();
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -251,6 +277,8 @@ public sealed class AppleWebhookWebApplicationFactory : WebApplicationFactory<Pr
             services.RemoveAll<IProcessedEventRepository>();
             services.RemoveAll<IWebhookEventLogRepository>();
             services.RemoveAll<ISubscriptionWriteRepository>();
+            services.RemoveAll<ISubscriptionReadRepository>();
+            services.AddSingleton<ISubscriptionReadRepository>(ImportedSubscriptions);
 
             services.AddScoped<IWebhookKeyRepository, FakeAppleWebhookKeyRepository>();
             services.AddScoped<IProviderConfigRepository, FakeAppleProviderConfigRepository>();
