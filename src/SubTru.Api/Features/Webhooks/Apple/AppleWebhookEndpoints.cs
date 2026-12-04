@@ -30,6 +30,7 @@ public static class AppleWebhookEndpoints
             IProcessedEventRepository processedEventRepository,
             IWebhookEventLogRepository webhookEventLogRepository,
             ISubscriptionWriteRepository subscriptionWriteRepository,
+            ISubscriptionReadRepository subscriptionReadRepository,
             IBusinessMetrics businessMetrics,
             CancellationToken ct) =>
         {
@@ -185,7 +186,7 @@ public static class AppleWebhookEndpoints
                     webhookEventLogRepository,
                     CreateLogModel(projectId, environment, notification.NotificationUuid, eventType, externalUserId: null,
                         WebhookEventStatus.Ignored, errorCode: null, errorMessage: null,
-                        providerCreatedAt, receivedAt: now, now, processedAt: now),
+                        providerCreatedAt, receivedAt: now, now, processedAt: now, providerSubscriptionId: notification.Data?.TransactionInfo?.OriginalTransactionId),
                     businessMetrics,
                     logger,
                     ct);
@@ -199,7 +200,7 @@ public static class AppleWebhookEndpoints
                     webhookEventLogRepository,
                     CreateLogModel(projectId, environment, notification.NotificationUuid, eventType, externalUserId: null,
                         WebhookEventStatus.Failed, environmentErrorCode, environmentErrorMessage,
-                        providerCreatedAt, receivedAt: now, now, processedAt: null),
+                        providerCreatedAt, receivedAt: now, now, processedAt: null, providerSubscriptionId: notification.Data?.TransactionInfo?.OriginalTransactionId),
                     businessMetrics,
                     logger,
                     ct);
@@ -215,7 +216,7 @@ public static class AppleWebhookEndpoints
                     CreateLogModel(projectId, environment, notification.NotificationUuid, eventType, externalUserId: null,
                         WebhookEventStatus.Failed, "environment_mismatch",
                         "Apple notification environment did not match the webhook key environment.",
-                        providerCreatedAt, receivedAt: now, now, processedAt: null),
+                        providerCreatedAt, receivedAt: now, now, processedAt: null, providerSubscriptionId: notification.Data?.TransactionInfo?.OriginalTransactionId),
                     businessMetrics,
                     logger,
                     ct);
@@ -234,7 +235,7 @@ public static class AppleWebhookEndpoints
                     webhookEventLogRepository,
                     CreateLogModel(projectId, environment, notification.NotificationUuid, eventType, externalUserId: null,
                         WebhookEventStatus.Duplicate, errorCode: null, errorMessage: null,
-                        providerCreatedAt, receivedAt: now, now, processedAt: now),
+                        providerCreatedAt, receivedAt: now, now, processedAt: now, providerSubscriptionId: notification.Data?.TransactionInfo?.OriginalTransactionId),
                     businessMetrics,
                     logger,
                     ct);
@@ -248,7 +249,7 @@ public static class AppleWebhookEndpoints
                     webhookEventLogRepository,
                     CreateLogModel(projectId, environment, notification.NotificationUuid, eventType, externalUserId: null,
                         WebhookEventStatus.Failed, handling.ErrorCode, "Apple notification or purchase type is not supported by SubTru.",
-                        providerCreatedAt, receivedAt: now, now, processedAt: null),
+                        providerCreatedAt, receivedAt: now, now, processedAt: null, providerSubscriptionId: notification.Data?.TransactionInfo?.OriginalTransactionId),
                     businessMetrics,
                     logger,
                     ct);
@@ -267,7 +268,7 @@ public static class AppleWebhookEndpoints
                     webhookEventLogRepository,
                     CreateLogModel(projectId, environment, notification.NotificationUuid, eventType, externalUserId: null,
                         WebhookEventStatus.Failed, errorCode: "missing_signed_transaction_info", errorMessage: "Apple notification is missing signed transaction info.",
-                        providerCreatedAt, receivedAt: now, now, processedAt: null),
+                        providerCreatedAt, receivedAt: now, now, processedAt: null, providerSubscriptionId: notification.Data?.TransactionInfo?.OriginalTransactionId),
                     businessMetrics,
                     logger,
                     ct);
@@ -280,12 +281,17 @@ public static class AppleWebhookEndpoints
                 return Results.Ok();
             }
 
+            var importedUser = await ImportedSubscriptionUserResolver.ResolveAsync(
+                subscriptionReadRepository, projectId, environment, ProviderName, ct,
+                notification.Data.TransactionInfo.OriginalTransactionId);
+
             if (!AppleSubscriptionMapper.TryMapAutoRenewableSubscription(
                     notification,
                     projectId,
                     environment,
                     out var normalized,
-                    out var error)
+                    out var error,
+                    importedUser?.ExternalUserId)
                 || normalized is null)
             {
                 var externalUserId = notification.Data.TransactionInfo.AppAccountToken ?? notification.Data.RenewalInfo?.AppAccountToken;
@@ -294,7 +300,7 @@ public static class AppleWebhookEndpoints
                     webhookEventLogRepository,
                     CreateLogModel(projectId, environment, notification.NotificationUuid, eventType, externalUserId,
                         WebhookEventStatus.Failed, error, "Apple notification mapping failed.",
-                        providerCreatedAt, receivedAt: now, now, processedAt: null),
+                        providerCreatedAt, receivedAt: now, now, processedAt: null, providerSubscriptionId: notification.Data?.TransactionInfo?.OriginalTransactionId),
                     businessMetrics,
                     logger,
                     ct);
@@ -305,7 +311,8 @@ public static class AppleWebhookEndpoints
 
             var subscription = normalized with
             {
-                ProviderEventCreatedAt = providerCreatedAt
+                ProviderEventCreatedAt = providerCreatedAt,
+                ImportedAt = importedUser?.ImportedAt
             };
 
             try
@@ -321,7 +328,7 @@ public static class AppleWebhookEndpoints
                         webhookEventLogRepository,
                         CreateLogModel(projectId, environment, notification.NotificationUuid, eventType, normalized.ExternalUserId,
                             WebhookEventStatus.Duplicate, errorCode: null, errorMessage: null,
-                            providerCreatedAt, receivedAt: now, now, processedAt: now),
+                            providerCreatedAt, receivedAt: now, now, processedAt: now, providerSubscriptionId: notification.Data?.TransactionInfo?.OriginalTransactionId),
                         businessMetrics,
                         logger,
                         ct);
@@ -336,7 +343,7 @@ public static class AppleWebhookEndpoints
                         CreateLogModel(projectId, environment, notification.NotificationUuid, eventType, normalized.ExternalUserId,
                             WebhookEventStatus.Ignored, "stale_provider_event",
                             "Apple notification was older than the stored subscription state.",
-                            providerCreatedAt, receivedAt: now, now, processedAt: now),
+                            providerCreatedAt, receivedAt: now, now, processedAt: now, providerSubscriptionId: notification.Data?.TransactionInfo?.OriginalTransactionId),
                         businessMetrics,
                         logger,
                         ct);
@@ -352,7 +359,7 @@ public static class AppleWebhookEndpoints
                     webhookEventLogRepository,
                     CreateLogModel(projectId, environment, notification.NotificationUuid, eventType, normalized.ExternalUserId,
                         WebhookEventStatus.Success, errorCode: null, errorMessage: null,
-                        providerCreatedAt, receivedAt: now, now, processedAt: now),
+                        providerCreatedAt, receivedAt: now, now, processedAt: now, providerSubscriptionId: notification.Data?.TransactionInfo?.OriginalTransactionId),
                     businessMetrics,
                     logger,
                     ct);
@@ -369,7 +376,7 @@ public static class AppleWebhookEndpoints
                     webhookEventLogRepository,
                     CreateLogModel(projectId, environment, notification.NotificationUuid, eventType, notification.Data.TransactionInfo.AppAccountToken,
                         WebhookEventStatus.Failed, "processing_failed", "Unhandled exception while processing Apple webhook event.",
-                        providerCreatedAt, receivedAt: now, now, processedAt: null),
+                        providerCreatedAt, receivedAt: now, now, processedAt: null, providerSubscriptionId: notification.Data?.TransactionInfo?.OriginalTransactionId),
                     businessMetrics,
                     logger,
                     ct);
@@ -463,7 +470,8 @@ public static class AppleWebhookEndpoints
         DateTimeOffset? providerCreatedAt,
         DateTimeOffset receivedAt,
         DateTimeOffset lastAttemptedAt,
-        DateTimeOffset? processedAt) =>
+        DateTimeOffset? processedAt,
+        string? providerSubscriptionId = null) =>
         new(
             ProjectId: projectId,
             Provider: ProviderName,
@@ -478,7 +486,7 @@ public static class AppleWebhookEndpoints
             ReceivedAt: receivedAt,
             LastAttemptedAt: lastAttemptedAt,
             ProcessedAt: processedAt,
-            ProviderSubscriptionId: null
+            ProviderSubscriptionId: providerSubscriptionId
         );
 
     private static string CreateUnverifiedEventId(string rawValue)

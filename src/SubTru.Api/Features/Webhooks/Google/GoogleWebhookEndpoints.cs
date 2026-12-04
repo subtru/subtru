@@ -518,6 +518,9 @@ public static class GoogleWebhookEndpoints
                 return Results.Ok();
             }
 
+            var importedUser = await ImportedSubscriptionUserResolver.ResolveAsync(
+                subscriptionReadRepository, projectId, environment, ProviderName, ct,
+                effectivePurchaseToken, purchase.LinkedPurchaseToken, purchase.OutOfAppPurchaseContext?.ExpiredPurchaseToken);
             var externalUserId = await ResolveExternalUserIdAsync(
                 projectId,
                 environment,
@@ -559,7 +562,8 @@ public static class GoogleWebhookEndpoints
                 CurrentPeriodEnd: mapping.Data.CurrentPeriodEnd,
                 AccessEndsAt: mapping.Data.AccessEndsAt,
                 CancelAtPeriodEnd: mapping.Data.CancelAtPeriodEnd,
-                ProviderEventCreatedAt: providerStateObservedAt);
+                ProviderEventCreatedAt: providerStateObservedAt,
+                ImportedAt: importedUser?.ImportedAt);
 
             try
             {

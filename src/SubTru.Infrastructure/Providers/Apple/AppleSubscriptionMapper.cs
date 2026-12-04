@@ -60,7 +60,8 @@ public static class AppleSubscriptionMapper
         Guid projectId,
         string environment,
         out NormalizedSubscription? normalized,
-        out string? error)
+        out string? error,
+        string? importedExternalUserId = null)
     {
         normalized = null;
         error = null;
@@ -157,7 +158,16 @@ public static class AppleSubscriptionMapper
             currentPeriodEnd = renewal?.RenewalDate ?? transaction.ExpiresDate;
         }
 
-        if (!Guid.TryParse(externalUserId, out var appAccountToken))
+        if (Guid.TryParse(externalUserId, out var appAccountToken))
+        {
+            externalUserId = appAccountToken.ToString("D");
+        }
+        else if (string.IsNullOrWhiteSpace(externalUserId)
+                 && !string.IsNullOrWhiteSpace(importedExternalUserId))
+        {
+            externalUserId = importedExternalUserId;
+        }
+        else
         {
             error = "missing_or_invalid_app_account_token";
             return false;
@@ -183,7 +193,7 @@ public static class AppleSubscriptionMapper
         normalized = new NormalizedSubscription(
             ProjectId: projectId,
             Environment: environment,
-            ExternalUserId: appAccountToken.ToString("D"),
+            ExternalUserId: externalUserId,
             Provider: "apple",
             ProviderSubscriptionId: providerSubscriptionId,
             ProductId: productId,
