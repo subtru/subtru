@@ -13,6 +13,45 @@ public sealed class PostgresSubscriptionReadRepository
         _factory = factory;
     }
 
+    public async Task<ImportedSubscriptionUser?> GetImportedSubscriptionUser(
+        Guid projectId,
+        string environment,
+        string provider,
+        string providerSubscriptionId,
+        CancellationToken ct)
+    {
+        const string sql = """
+            select
+              external_user_id,
+              imported_at
+            from subscriptions
+            where project_id = @project_id
+              and environment = @environment
+              and provider = @provider
+              and provider_subscription_id = @provider_subscription_id
+              and imported_at is not null
+        """;
+
+        await using var conn = _factory.Create();
+        await conn.OpenAsync(ct);
+
+        await using var cmd = new NpgsqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("project_id", projectId);
+        cmd.Parameters.AddWithValue("environment", environment);
+        cmd.Parameters.AddWithValue("provider", provider);
+        cmd.Parameters.AddWithValue("provider_subscription_id", providerSubscriptionId);
+
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct))
+        {
+            return null;
+        }
+
+        return new ImportedSubscriptionUser(
+            ExternalUserId: reader.GetString(0),
+            ImportedAt: reader.GetFieldValue<DateTimeOffset>(1));
+    }
+
     public async Task<IReadOnlyList<SubscriptionReadModel>> GetByUserAsync(
         Guid projectId,
         string environment,
