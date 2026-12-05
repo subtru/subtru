@@ -44,6 +44,7 @@ internal static class ServiceRegistrationExtensions
         builder.Services.AddSingleton<IApiReadinessCheck, ApiReadinessCheck>();
 
         builder.Services.AddScoped<ISubscriptionReadRepository, PostgresSubscriptionReadRepository>();
+        builder.Services.AddScoped<ISubscriptionImportRepository, PostgresSubscriptionImportRepository>();
         builder.Services.AddScoped<ISubscriptionWriteRepository, PostgresSubscriptionWriteRepository>();
         builder.Services.AddScoped<IGoogleSubscriptionWriteRepository, PostgresSubscriptionWriteRepository>();
         builder.Services.AddScoped<IWebhookEventLogRepository, PostgresWebhookEventLogRepository>();
