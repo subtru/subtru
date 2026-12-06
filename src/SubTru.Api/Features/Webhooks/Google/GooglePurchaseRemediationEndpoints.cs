@@ -200,10 +200,18 @@ public static class GooglePurchaseRemediationEndpoints
 
         try
         {
-            await googleSubscriptionWriteRepository.UpsertGoogleManualAsync(
+            var outcome = await googleSubscriptionWriteRepository.UpsertGoogleManualAsync(
                 normalized,
                 mapping.Data.LinkedPurchaseToken,
                 ct);
+            if (outcome != SubscriptionWriteOutcome.Applied)
+            {
+                return TypedResults.Json(
+                    outcome == SubscriptionWriteOutcome.UserConflict
+                        ? new ApiErrorResponse("google_subscription_user_conflict", "This subscription or a linked subscription is associated with a different user. SubTru kept the existing user association.")
+                        : new ApiErrorResponse("google_subscription_state_changed", "A newer subscription update arrived while this request was processing. Please try again."),
+                    statusCode: StatusCodes.Status409Conflict);
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

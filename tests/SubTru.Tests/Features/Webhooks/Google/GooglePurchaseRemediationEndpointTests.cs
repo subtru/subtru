@@ -170,6 +170,24 @@ public sealed class GooglePurchaseRemediationEndpointTests
         Assert.Empty(_factory.RemediationAuditRepository.Writes);
     }
 
+    [Theory]
+    [InlineData(SubscriptionWriteOutcome.UserConflict, "google_subscription_user_conflict")]
+    [InlineData(SubscriptionWriteOutcome.Stale, "google_subscription_state_changed")]
+    public async Task PostBindAndAcknowledge_UnappliedWriteDoesNotAcknowledgeOrAudit(
+        SubscriptionWriteOutcome outcome, string expectedError)
+    {
+        _factory.GoogleWriteRepository.Outcome = outcome;
+        using var client = CreateOwnerClient();
+        using var response = await client.PostAsJsonAsync(
+            $"/v1/projects/{ProjectId}/google/purchases/token-active:bind-and-acknowledge",
+            new { externalUserId = "requested-user" });
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var payload = await response.Content.ReadFromJsonAsync<ApiErrorResponseDto>();
+        Assert.Equal(expectedError, payload!.Error);
+        Assert.Empty(_factory.GooglePlayClient.AcknowledgeCalls);
+        Assert.Empty(_factory.RemediationAuditRepository.Writes);
+    }
+
     [Fact]
     public async Task PostBindAndAcknowledge_NotFound_ReturnsNotFound()
     {
@@ -443,11 +461,13 @@ internal sealed class FakeRemediationGooglePlaySubscriptionClient
 internal sealed class FakeRemediationGoogleSubscriptionWriteRepository
     : IGoogleSubscriptionWriteRepository
 {
+    public SubscriptionWriteOutcome Outcome { get; set; } = SubscriptionWriteOutcome.Applied;
     public List<(NormalizedSubscription Subscription, string? LinkedPurchaseToken)> ManualWrites { get; } = [];
 
     public void Reset()
     {
         ManualWrites.Clear();
+        Outcome = SubscriptionWriteOutcome.Applied;
     }
 
     public Task<SubscriptionWriteOutcome> UpsertGoogleWithEventAsync(
@@ -457,13 +477,13 @@ internal sealed class FakeRemediationGoogleSubscriptionWriteRepository
         CancellationToken ct)
         => throw new NotSupportedException();
 
-    public Task UpsertGoogleManualAsync(
+    public Task<SubscriptionWriteOutcome> UpsertGoogleManualAsync(
         NormalizedSubscription sub,
         string? linkedPurchaseToken,
         CancellationToken ct)
     {
         ManualWrites.Add((sub, linkedPurchaseToken));
-        return Task.CompletedTask;
+        return Task.FromResult(Outcome);
     }
 }
 

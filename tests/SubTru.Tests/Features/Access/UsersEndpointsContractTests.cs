@@ -493,6 +493,9 @@ internal sealed class FakeAdminProjectResolverForUsersEndpoints : IProjectResolv
 
 internal sealed class FakeSubscriptionReadRepository : ISubscriptionReadRepository
 {
+    public Task<ImportedSubscriptionUser?> GetImportedSubscriptionUser(Guid projectId, string environment, string provider, string providerSubscriptionId, CancellationToken ct)
+        => Task.FromResult<ImportedSubscriptionUser?>(null);
+
     public Task<IReadOnlyList<SubscriptionReadModel>> GetByUserAsync(Guid projectId, string environment, string externalUserId, CancellationToken ct)
     {
         var now = DateTimeOffset.UtcNow;

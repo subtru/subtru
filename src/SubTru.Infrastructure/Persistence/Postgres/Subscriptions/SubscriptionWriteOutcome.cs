@@ -4,5 +4,6 @@ public enum SubscriptionWriteOutcome
 {
     Applied,
     Stale,
-    Duplicate
+    Duplicate,
+    UserConflict
 }

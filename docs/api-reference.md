@@ -427,7 +427,9 @@ Supplying `null` or omitting `serviceAccountJson` preserves the currently stored
 
 Use bind-and-acknowledge only to remediate a purchase that could not be associated with a user automatically. The `environment` query parameter defaults to `production` and must match the purchase's Google test status.
 
-Only Google has a remediation endpoint. All three providers need a user identifier that your app supplies at purchase time, and an event without one is recorded as a failed webhook event. Google Play refunds purchases that are not acknowledged in time, so binding and acknowledgement are combined into one call.
+Only Google has a remediation endpoint. Provider events use the user identifier from the purchase flow when available, falling back to the stored user association when it is missing. Google Play refunds purchases that are not acknowledged in time, so binding and acknowledgement are combined into one call.
+
+If the subscription or a linked subscription was imported for a different user, remediation returns `409` with `google_subscription_user_conflict`. It rolls back the write without acknowledging the purchase or auditing a successful binding. If a newer subscription update prevents the write, remediation returns `409` with `google_subscription_state_changed`. Retry the request to fetch the latest subscription state from Google.
 
 `POST /v1/projects/{projectId}/google/purchases/{purchaseToken}:bind-and-acknowledge` response (`200 OK`):
 
@@ -635,7 +637,7 @@ The subscription or purchase no longer exists in a usable state at the provider.
 
 #### Provider API failures
 
-SubTru could not complete a provider API call. Network errors and timeouts are retryable; other provider responses may be terminal depending on the returned status.
+SubTru could not complete a provider API call. Network errors and timeouts are retryable. Other provider responses may be terminal depending on the returned status.
 
 | `errorCode` | Meaning |
 | --- | --- |
@@ -725,6 +727,53 @@ Before a subscription is recorded for the user, the response is `{"entitlements"
 ```
 
 This endpoint returns all of the user's subscriptions in one response. `nextCursor` is reserved for future pagination and is currently always `null`.
+
+## Subscription imports
+
+`POST /v1/projects/{projectId}/subscriptions` requires the installation admin API key.
+
+```json
+{
+  "environment": "production",
+  "subscriptions": [
+    {
+      "rowNumber": 2,
+      "provider": "stripe",
+      "providerSubscriptionId": "sub_example",
+      "externalUserId": "application-user-123",
+      "productId": "prod_example",
+      "status": "active",
+      "currentPeriodEnd": "2030-01-01T00:00:00Z",
+      "accessEndsAt": "2030-01-01T00:00:00Z",
+      "cancelAtPeriodEnd": false,
+      "priceId": "price_example",
+      "providerStatus": "active"
+    }
+  ]
+}
+```
+
+- `environment` is required and must be `production` or `test`.
+- Each request accepts 1–10,000 rows and up to 8 MiB of UTF-8 JSON. Larger bodies return `413` with `import_request_too_large`. Unknown top-level properties and duplicate JSON properties are rejected.
+- `provider` must be `stripe`, `apple`, or `google`. `providerSubscriptionId` is the Stripe subscription ID, Apple original transaction ID, or Google purchase token.
+- `status` must be `active`, `trialing`, `canceled`, `billing_grace`, `billing_suspended`, `paused`, or `expired`.
+- Timestamps must include a time zone. `accessEndsAt` is required for `active`, `trialing`, and `canceled` rows. For `billing_grace`, blank or null means the access end is unknown.
+- `cancelAtPeriodEnd` defaults to `false`. `priceId`, `providerStatus`, and `rowNumber` are optional. Omitted row numbers start at 2.
+- Field limits are 2,048 UTF-8 bytes for `providerSubscriptionId`, 512 UTF-8 bytes for `externalUserId`, and 256 UTF-8 bytes each for `productId` and `priceId`. `providerStatus` accepts up to 128 characters. These fields cannot contain null characters.
+
+Each API instance allows one active import per project and one import attempt per five-second window, shared across environments. Validation failures count toward the time limit. Exceeding either limit returns `429` with `import_rate_limited` and a `Retry-After` header in seconds.
+
+SubTru validates all rows before saving eligible rows together. A database failure rolls back all changes from the request. Resending the request is safe if the response is lost.
+
+Invalid rows or duplicate `provider`/`providerSubscriptionId` pairs return `400` with `error: "invalid_subscriptions"`, a `message`, and only the invalid `rows`. These rows have outcome `invalid` and a validation `errorCode`. Nothing is saved.
+
+Successful responses contain `rows` with `rowNumber`, `outcome`, `errorCode`, and `warningCode`. Outcomes are `created`, `updated`, `skipped`, or `conflict`.
+
+Imports create missing subscriptions. You can correct an imported subscription for the same user until SubTru applies a provider update. Other rows for the same user are skipped. Rows for a different user return `subscription_user_conflict`. These conflicts do not block other eligible rows.
+
+Provider events use the provider's user ID when available, otherwise the stored user ID. Stale events cannot change the association.
+
+Imports do not verify data with providers or replay failed events. `earlier_unbound_event` indicates that a matching event previously failed because SubTru could not identify the user.
 
 ## Health
 

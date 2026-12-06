@@ -26,6 +26,7 @@ internal static class EndpointRegistrationExtensions
 
         app.MapAccessEndpoints();
         app.MapSubscriptionEndpoints();
+        app.MapSubscriptionImportEndpoints();
         app.MapProjectManagementEndpoints();
         app.MapProjectSummaryEndpoints();
         app.MapApiKeysEndpoints();

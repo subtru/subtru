@@ -16,6 +16,7 @@ CREATE TABLE subscriptions (
     access_ends_at            TIMESTAMPTZ,
     cancel_at_period_end      BOOLEAN NOT NULL DEFAULT false,
     provider_event_created_at TIMESTAMPTZ,
+    imported_at               TIMESTAMPTZ,
     created_at                TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at                TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
@@ -68,3 +69,6 @@ COMMENT ON COLUMN subscriptions.access_ends_at IS
 
 COMMENT ON COLUMN subscriptions.provider_event_created_at IS
     'Ordering timestamp used to prevent older provider state from overwriting newer state. Stripe and Apple use provider event time; Google reconciliations and manual refreshes use observation time.';
+
+COMMENT ON COLUMN subscriptions.imported_at IS
+    'Original import time. Preserved through corrections and provider updates, and inherited by Google replacement subscriptions.';

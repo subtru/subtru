@@ -10,7 +10,7 @@ public interface IGoogleSubscriptionWriteRepository
         string? linkedPurchaseToken,
         CancellationToken ct);
 
-    Task UpsertGoogleManualAsync(
+    Task<SubscriptionWriteOutcome> UpsertGoogleManualAsync(
         NormalizedSubscription sub,
         string? linkedPurchaseToken,
         CancellationToken ct);

@@ -33,6 +33,7 @@ public static class StripeWebhookEndpoints
             IWebhookEventLogRepository webhookEventLogRepository,
             IProcessedEventRepository processedEventRepository,
             ISubscriptionWriteRepository subscriptionWriteRepository,
+            ISubscriptionReadRepository subscriptionReadRepository,
             IBusinessMetrics businessMetrics,
             CancellationToken ct) =>
         {
@@ -225,9 +226,14 @@ public static class StripeWebhookEndpoints
             // Return 200 even on missing metadata to prevent infinite Stripe retries.
             // The failure is still recorded in webhook_events for the customer to diagnose.
             var meta = stripeSub.Metadata ?? new Dictionary<string, string>();
+            meta.TryGetValue(ExternalUserIdMetadataKey, out var providerUserId);
+            var importedUser = await ImportedSubscriptionUserResolver.ResolveAsync(
+                subscriptionReadRepository, projectId, environment, ProviderName, ct, stripeSub.Id);
+            var externalUserId = string.IsNullOrWhiteSpace(providerUserId)
+                ? importedUser?.ExternalUserId
+                : providerUserId;
 
-            if (!meta.TryGetValue(ExternalUserIdMetadataKey, out var externalUserId) ||
-                string.IsNullOrWhiteSpace(externalUserId))
+            if (string.IsNullOrWhiteSpace(externalUserId))
             {
                 await TryLogEventAsync(
                     webhookEventLogRepository,
@@ -282,7 +288,8 @@ public static class StripeWebhookEndpoints
 
             var subscription = normalized with
             {
-                ProviderEventCreatedAt = providerCreatedAt
+                ProviderEventCreatedAt = providerCreatedAt,
+                ImportedAt = importedUser?.ImportedAt
             };
 
             try

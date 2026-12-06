@@ -1,7 +1,6 @@
 using Npgsql;
 using NpgsqlTypes;
 using SubTru.Domain.Subscriptions;
-using SubTru.Infrastructure.Persistence.Postgres;
 
 namespace SubTru.Infrastructure.Persistence.Postgres.Subscriptions;
 
@@ -42,10 +41,15 @@ public sealed class PostgresSubscriptionWriteRepository : ISubscriptionWriteRepo
                 return SubscriptionWriteOutcome.Duplicate;
             }
 
-            var writeOutcome = await UpsertSubscriptionCoreAsync(conn, transaction, sub, ct);
+            var writeResult = await UpsertSubscriptionCoreAsync(
+                conn,
+                transaction,
+                sub,
+                preserveImportedUser: false,
+                ct);
 
             await transaction.CommitAsync(ct);
-            return writeOutcome;
+            return writeResult.Outcome;
         }
         catch
         {
@@ -82,9 +86,24 @@ public sealed class PostgresSubscriptionWriteRepository : ISubscriptionWriteRepo
                 return SubscriptionWriteOutcome.Duplicate;
             }
 
-            var writeOutcome = await UpsertSubscriptionCoreAsync(conn, transaction, sub, ct);
+            var linkedImportedUser = await GetLinkedGoogleImportedSubscriptionUserAsync(
+                conn,
+                transaction,
+                sub,
+                linkedPurchaseToken,
+                ct);
+            sub = sub with
+            {
+                ImportedAt = sub.ImportedAt ?? linkedImportedUser?.ImportedAt
+            };
+            var writeResult = await UpsertSubscriptionCoreAsync(
+                conn,
+                transaction,
+                sub,
+                preserveImportedUser: false,
+                ct);
 
-            if (writeOutcome == SubscriptionWriteOutcome.Applied
+            if (writeResult.Outcome == SubscriptionWriteOutcome.Applied
                 && !string.IsNullOrWhiteSpace(linkedPurchaseToken)
                 && !string.Equals(linkedPurchaseToken, sub.ProviderSubscriptionId, StringComparison.Ordinal))
             {
@@ -99,7 +118,7 @@ public sealed class PostgresSubscriptionWriteRepository : ISubscriptionWriteRepo
             }
 
             await transaction.CommitAsync(ct);
-            return writeOutcome;
+            return writeResult.Outcome;
         }
         catch
         {
@@ -108,7 +127,7 @@ public sealed class PostgresSubscriptionWriteRepository : ISubscriptionWriteRepo
         }
     }
 
-    public async Task UpsertGoogleManualAsync(
+    public async Task<SubscriptionWriteOutcome> UpsertGoogleManualAsync(
         NormalizedSubscription sub,
         string? linkedPurchaseToken,
         CancellationToken ct)
@@ -126,14 +145,45 @@ public sealed class PostgresSubscriptionWriteRepository : ISubscriptionWriteRepo
 
         try
         {
-            var writeOutcome = await UpsertSubscriptionCoreAsync(
+            var linkedImportedUser = await GetLinkedGoogleImportedSubscriptionUserAsync(
                 conn,
                 transaction,
                 authoritativeSub,
+                linkedPurchaseToken,
                 ct);
 
-            if (writeOutcome == SubscriptionWriteOutcome.Applied
-                && !string.IsNullOrWhiteSpace(linkedPurchaseToken)
+            if (linkedImportedUser is not null
+                && !string.Equals(linkedImportedUser.ExternalUserId, sub.ExternalUserId, StringComparison.Ordinal))
+            {
+                await transaction.RollbackAsync(ct);
+                return SubscriptionWriteOutcome.UserConflict;
+            }
+
+            authoritativeSub = authoritativeSub with
+            {
+                ImportedAt = authoritativeSub.ImportedAt ?? linkedImportedUser?.ImportedAt
+            };
+            var writeResult = await UpsertSubscriptionCoreAsync(
+                conn,
+                transaction,
+                authoritativeSub,
+                preserveImportedUser: true,
+                ct);
+
+            if (writeResult.ExternalUserId is not null
+                && !string.Equals(writeResult.ExternalUserId, sub.ExternalUserId, StringComparison.Ordinal))
+            {
+                await transaction.RollbackAsync(ct);
+                return SubscriptionWriteOutcome.UserConflict;
+            }
+
+            if (writeResult.Outcome != SubscriptionWriteOutcome.Applied)
+            {
+                await transaction.RollbackAsync(ct);
+                return writeResult.Outcome;
+            }
+
+            if (!string.IsNullOrWhiteSpace(linkedPurchaseToken)
                 && !string.Equals(linkedPurchaseToken, authoritativeSub.ProviderSubscriptionId, StringComparison.Ordinal))
             {
                 await SupersedeLinkedGoogleSubscriptionAsync(
@@ -147,6 +197,7 @@ public sealed class PostgresSubscriptionWriteRepository : ISubscriptionWriteRepo
             }
 
             await transaction.CommitAsync(ct);
+            return SubscriptionWriteOutcome.Applied;
         }
         catch
         {
@@ -155,10 +206,51 @@ public sealed class PostgresSubscriptionWriteRepository : ISubscriptionWriteRepo
         }
     }
 
-    private static async Task<SubscriptionWriteOutcome> UpsertSubscriptionCoreAsync(
+    private static async Task<ImportedSubscriptionUser?> GetLinkedGoogleImportedSubscriptionUserAsync(
+        NpgsqlConnection conn,
+        NpgsqlTransaction transaction,
+        NormalizedSubscription sub,
+        string? linkedPurchaseToken,
+        CancellationToken ct)
+    {
+        const string sql = """
+            select
+                external_user_id,
+                imported_at
+            from subscriptions
+            where project_id = @project_id
+              and environment = @environment
+              and provider = 'google'
+              and provider_subscription_id = @provider_subscription_id
+              and imported_at is not null
+        """;
+
+        if (string.IsNullOrWhiteSpace(linkedPurchaseToken))
+        {
+            return null;
+        }
+
+        await using var cmd = new NpgsqlCommand(sql, conn, transaction);
+        cmd.Parameters.AddWithValue("project_id", sub.ProjectId);
+        cmd.Parameters.AddWithValue("environment", sub.Environment);
+        cmd.Parameters.AddWithValue("provider_subscription_id", linkedPurchaseToken);
+
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct))
+        {
+            return null;
+        }
+
+        return new ImportedSubscriptionUser(
+            ExternalUserId: reader.GetString(0),
+            ImportedAt: reader.GetFieldValue<DateTimeOffset>(1));
+    }
+
+    private static async Task<SubscriptionWriteResult> UpsertSubscriptionCoreAsync(
         NpgsqlConnection conn,
         NpgsqlTransaction? transaction,
         NormalizedSubscription sub,
+        bool preserveImportedUser,
         CancellationToken ct)
     {
         const string sql = """
@@ -175,7 +267,8 @@ public sealed class PostgresSubscriptionWriteRepository : ISubscriptionWriteRepo
                 current_period_end,
                 access_ends_at,
                 cancel_at_period_end,
-                provider_event_created_at
+                provider_event_created_at,
+                imported_at
             )
             values (
                 @project_id,
@@ -190,11 +283,19 @@ public sealed class PostgresSubscriptionWriteRepository : ISubscriptionWriteRepo
                 @current_period_end,
                 @access_ends_at,
                 @cancel_at_period_end,
-                @provider_event_created_at
+                @provider_event_created_at,
+                @imported_at
             )
             on conflict (project_id, provider, environment, provider_subscription_id)
             do update set
-                external_user_id = excluded.external_user_id,
+                external_user_id = case
+                    when @preserve_imported_user and subscriptions.imported_at is not null
+                        then subscriptions.external_user_id
+                    else excluded.external_user_id
+                end,
+                imported_at = coalesce(
+                    subscriptions.imported_at,
+                    excluded.imported_at),
                 product_id = excluded.product_id,
                 price_id = excluded.price_id,
                 status = excluded.status,
@@ -210,7 +311,8 @@ public sealed class PostgresSubscriptionWriteRepository : ISubscriptionWriteRepo
                or (
                    excluded.provider_event_created_at is not null
                    and excluded.provider_event_created_at >= subscriptions.provider_event_created_at
-               );
+               )
+            returning external_user_id;
         """;
 
         await using var cmd = new NpgsqlCommand(sql, conn, transaction);
@@ -218,6 +320,7 @@ public sealed class PostgresSubscriptionWriteRepository : ISubscriptionWriteRepo
         cmd.Parameters.AddWithValue("project_id", sub.ProjectId);
         cmd.Parameters.AddWithValue("environment", sub.Environment);
         cmd.Parameters.AddWithValue("external_user_id", sub.ExternalUserId);
+        cmd.Parameters.AddWithValue("preserve_imported_user", preserveImportedUser);
         cmd.Parameters.AddWithValue("provider", sub.Provider);
         cmd.Parameters.AddWithValue("provider_subscription_id", sub.ProviderSubscriptionId);
 
@@ -232,10 +335,20 @@ public sealed class PostgresSubscriptionWriteRepository : ISubscriptionWriteRepo
         cmd.Parameters.AddWithValue("cancel_at_period_end", sub.CancelAtPeriodEnd);
         cmd.Parameters.Add("provider_event_created_at", NpgsqlDbType.TimestampTz).Value =
             (object?)sub.ProviderEventCreatedAt ?? DBNull.Value;
+        cmd.Parameters.Add("imported_at", NpgsqlDbType.TimestampTz).Value =
+            (object?)sub.ImportedAt ?? DBNull.Value;
 
-        return await cmd.ExecuteNonQueryAsync(ct) > 0
-            ? SubscriptionWriteOutcome.Applied
-            : SubscriptionWriteOutcome.Stale;
+        var externalUserId = await cmd.ExecuteScalarAsync(ct) as string;
+        if (externalUserId is null)
+        {
+            return new SubscriptionWriteResult(
+                Outcome: SubscriptionWriteOutcome.Stale,
+                ExternalUserId: null);
+        }
+
+        return new SubscriptionWriteResult(
+            Outcome: SubscriptionWriteOutcome.Applied,
+            ExternalUserId: externalUserId);
     }
 
     private static async Task<bool> TryMarkEventProcessedAsync(
@@ -308,4 +421,8 @@ public sealed class PostgresSubscriptionWriteRepository : ISubscriptionWriteRepo
             (object?)providerEventCreatedAt ?? DBNull.Value;
         await cmd.ExecuteNonQueryAsync(ct);
     }
+
+    private sealed record SubscriptionWriteResult(
+        SubscriptionWriteOutcome Outcome,
+        string? ExternalUserId);
 }

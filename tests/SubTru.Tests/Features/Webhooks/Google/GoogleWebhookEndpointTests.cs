@@ -860,6 +860,34 @@ public sealed class GoogleWebhookEndpointTests : IClassFixture<GoogleWebhookWebA
             && x.EventType == "google.subscription_notification:SUBSCRIPTION_PURCHASED");
     }
 
+    [Theory]
+    [InlineData("token-active", "token-active", "user-123")]
+    [InlineData("token-unbound", "token-unbound", "application-user")]
+    [InlineData("token-imported-replacement", "token-linked-active", "legacy-account")]
+    [InlineData("token-imported-replacement-unbound", "token-linked-active", "application-user")]
+    [InlineData("token-pending-canceled", "token-linked-active", "linked-user")]
+    public async Task PostGoogleWebhook_ImportedSubscriptionUsesProviderUserWithStoredFallbackAndKeepsImportOrigin(
+        string token,
+        string importedToken,
+        string expectedUserId)
+    {
+        var importedAt = DateTimeOffset.UtcNow.AddDays(-1);
+        _factory.SubscriptionReadRepository.ImportedUsers[importedToken] = new("application-user", importedAt);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/webhooks/google/subtru_wh_google.secret")
+        {
+            Content = CreatePubSubRequest(new { packageName = "com.example.app", eventTimeMillis = "1712200000000",
+                subscriptionNotification = new { notificationType = 4, purchaseToken = token } }, "msg-imported")
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "valid-google-push-token");
+        using var response = await _client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var write = Assert.Single(_factory.GoogleWriteRepository.Writes);
+        Assert.Equal(expectedUserId, write.Subscription.ExternalUserId);
+        Assert.Equal(importedAt, write.Subscription.ImportedAt);
+        var log = Assert.Single(_factory.WebhookEventLogRepository.Models.Where(m => m.Status == "success"));
+        Assert.Equal(expectedUserId, log.ExternalUserId);
+    }
+
     private static StringContent CreatePubSubRequest(object developerNotification, string messageId = "msg-001")
     {
         var data = Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(developerNotification)));
@@ -1071,6 +1099,14 @@ internal sealed class FakeGooglePlaySubscriptionClient : IGooglePlaySubscription
         return purchaseToken switch
         {
             "token-active" => Task.FromResult(CreateActivePurchase("user-123")),
+            "token-imported-replacement" => Task.FromResult(CreatePurchase(
+                subscriptionState: GoogleSubscriptionMapper.SubscriptionStateActive,
+                acknowledgementState: GoogleSubscriptionMapper.AcknowledgementStatePending,
+                externalUserId: "legacy-account", linkedPurchaseToken: "token-linked-active")),
+            "token-imported-replacement-unbound" => Task.FromResult(CreatePurchase(
+                subscriptionState: GoogleSubscriptionMapper.SubscriptionStateActive,
+                acknowledgementState: GoogleSubscriptionMapper.AcknowledgementStatePending,
+                externalUserId: null, linkedPurchaseToken: "token-linked-active")),
             "token-test" => Task.FromResult(CreateActivePurchase("test-user") with
             {
                 TestPurchase = new GooglePlayTestPurchase()
@@ -1337,24 +1373,35 @@ internal sealed class FakeGoogleSubscriptionWriteRepository : IGoogleSubscriptio
         });
     }
 
-    public Task UpsertGoogleManualAsync(NormalizedSubscription sub, string? linkedPurchaseToken, CancellationToken ct)
+    public Task<SubscriptionWriteOutcome> UpsertGoogleManualAsync(NormalizedSubscription sub, string? linkedPurchaseToken, CancellationToken ct)
     {
         ManualWrites.Add((sub, linkedPurchaseToken));
-        return Task.CompletedTask;
+        return Task.FromResult(SubscriptionWriteOutcome.Applied);
     }
 }
 
 internal sealed class FakeGoogleSubscriptionReadRepository : ISubscriptionReadRepository
 {
+    public Dictionary<string, ImportedSubscriptionUser> ImportedUsers { get; } = new(StringComparer.Ordinal);
     public void Reset()
     {
+        ImportedUsers.Clear();
     }
+
+    public Task<ImportedSubscriptionUser?> GetImportedSubscriptionUser(Guid projectId, string environment, string provider, string providerSubscriptionId, CancellationToken ct)
+        => Task.FromResult(ImportedUsers.GetValueOrDefault(providerSubscriptionId));
 
     public Task<IReadOnlyList<SubscriptionReadModel>> GetByUserAsync(Guid projectId, string environment, string externalUserId, CancellationToken ct)
         => throw new NotSupportedException();
 
     public Task<string?> GetExternalUserIdByProviderSubscriptionIdAsync(Guid projectId, string environment, string provider, string providerSubscriptionId, CancellationToken ct)
-        => Task.FromResult<string?>(providerSubscriptionId switch
+    {
+        if (ImportedUsers.TryGetValue(providerSubscriptionId, out var importedUser))
+        {
+            return Task.FromResult<string?>(importedUser.ExternalUserId);
+        }
+
+        return Task.FromResult<string?>(providerSubscriptionId switch
         {
             "expired-google-token" => "recovered-user",
             "token-linked-active" => "linked-user",
@@ -1363,6 +1410,7 @@ internal sealed class FakeGoogleSubscriptionReadRepository : ISubscriptionReadRe
             "old-deferred-purchase-token" => "deferred-user",
             _ => null
         });
+    }
 }
 
 internal sealed class FakeGoogleWebhookEventLogRepository : IWebhookEventLogRepository
