@@ -1,9 +1,9 @@
 using Npgsql;
+using SubTru.Api.Features.Subscriptions;
 using SubTru.Domain.Subscriptions;
 using SubTru.Infrastructure.Persistence.Postgres;
 using SubTru.Infrastructure.Persistence.Postgres.Subscriptions;
 using SubTru.Infrastructure.Persistence.Postgres.WebhookEvents;
-using SubTru.Tests.Support.Postgres;
 
 namespace SubTru.Tests.Infrastructure.Persistence.Postgres.Subscriptions;
 
@@ -12,6 +12,42 @@ public sealed class SubscriptionImportRepositoryIntegrationTests
     private static NormalizedSubscription Sub(Guid project, string provider = "stripe", string id = "subscription")
         => new(project, "production", "app-user", provider, id, "pro", null, "active", null,
             DateTimeOffset.UtcNow.AddDays(30), DateTimeOffset.UtcNow.AddDays(30), false);
+
+    [Trait("Category", "Integration"), RequiresPostgresFact]
+    public Task MaximumImportFieldSizesFitDatabaseIndexesAndPreserveUtf8Values()
+        => WithProject(async (factory, conn, project, ct) =>
+        {
+            // Use a poorly compressible identifier to exercise the actual unique-index entry size.
+            var identifier = string.Concat(Enumerable.Range(0, 64).Select(_ => Guid.NewGuid().ToString("N")));
+            var userId = new string('界', 170);
+            var row = new ImportSubscriptionRow(
+                Provider: "stripe",
+                ProviderSubscriptionId: identifier,
+                ExternalUserId: userId,
+                ProductId: new string('界', 85),
+                Status: "active",
+                CurrentPeriodEnd: "2030-01-01T00:00:00Z",
+                AccessEndsAt: "2030-01-01T00:00:00Z",
+                PriceId: new string('界', 85),
+                ProviderStatus: new string('a', 128));
+            Assert.Null(SubscriptionImportEndpoints.ValidateRow(project, "production", row, out var normalized));
+            var subscription = Assert.IsType<NormalizedSubscription>(normalized);
+
+            var result = await new PostgresSubscriptionImportRepository(factory).ProcessAsync(
+                project,
+                "production",
+                [new SubscriptionImportItem(2, subscription)],
+                DateTimeOffset.UtcNow,
+                ct);
+
+            Assert.Equal("created", Assert.Single(result.Rows).Outcome);
+            var stored = Assert.Single(await new PostgresSubscriptionReadRepository(factory)
+                .GetByUserAsync(project, "production", userId, ct));
+            Assert.Equal(identifier, stored.ProviderSubscriptionId);
+            Assert.Equal(row.ProductId, stored.ProductId);
+            Assert.Equal(row.PriceId, stored.PriceId);
+            Assert.Equal(row.ProviderStatus, stored.ProviderStatus);
+        });
 
     [Trait("Category", "Integration"), RequiresPostgresFact]
     public Task MixedProvidersKeepTheirOwnIdentifiersAndOptionalValues()

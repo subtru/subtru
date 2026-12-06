@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.Extensions.Options;
+using SubTru.Api.Features.Subscriptions;
 using SubTru.Api.Features.Webhooks.Shared;
 using SubTru.Api.Platform.Authentication;
 using SubTru.Api.Platform.Health;
@@ -45,6 +46,7 @@ internal static class ServiceRegistrationExtensions
 
         builder.Services.AddScoped<ISubscriptionReadRepository, PostgresSubscriptionReadRepository>();
         builder.Services.AddScoped<ISubscriptionImportRepository, PostgresSubscriptionImportRepository>();
+        builder.Services.AddSingleton<SubscriptionImportLimiter>();
         builder.Services.AddScoped<ISubscriptionWriteRepository, PostgresSubscriptionWriteRepository>();
         builder.Services.AddScoped<IGoogleSubscriptionWriteRepository, PostgresSubscriptionWriteRepository>();
         builder.Services.AddScoped<IWebhookEventLogRepository, PostgresWebhookEventLogRepository>();

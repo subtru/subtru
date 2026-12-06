@@ -10,7 +10,7 @@ using SubTru.Infrastructure.Persistence.Postgres.Subscriptions;
 
 namespace SubTru.Tests.Features.Subscriptions;
 
-public sealed class SubscriptionImportTests
+public sealed partial class SubscriptionImportTests
 {
     private static ImportSubscriptionRow Row(string provider = "stripe", string id = "sub_test")
         => new(provider, id, "app-user", "pro", "active", "2030-01-01T00:00:00Z", "2030-01-01T00:00:00Z");
@@ -147,6 +147,7 @@ public sealed class SubscriptionImportTests
         Assert.Equal("missing_external_user_id", error.ErrorCode);
         Assert.False(repository.Called);
         rows[^1] = rows[^1] with { ExternalUserId = "user" };
+        await Task.Delay(TimeSpan.FromSeconds(6));
         using var valid = await client.PostAsJsonAsync(path, new ImportSubscriptionsRequest(rows, "test"));
         Assert.Equal(HttpStatusCode.OK, valid.StatusCode);
         Assert.All((await valid.Content.ReadFromJsonAsync<ImportSubscriptionsResponse>())!.Rows,
@@ -201,6 +202,7 @@ public sealed class SubscriptionImportTests
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
         builder.Services.AddSingleton<ISubscriptionImportRepository>(repository);
+        builder.Services.AddSingleton<SubscriptionImportLimiter>();
         var app = builder.Build();
         app.Use((context, next) =>
         {
@@ -216,15 +218,20 @@ public sealed class SubscriptionImportTests
     private sealed class RecordingImportRepository : ISubscriptionImportRepository
     {
         public bool Called { get; private set; }
+        public Func<CancellationToken, Task>? BeforeProcess { get; set; }
         public string? Environment { get; private set; }
         public IReadOnlyList<SubscriptionImportItem> Items { get; private set; } = [];
         public Task<bool> ProjectExistsAsync(Guid projectId, CancellationToken ct) => Task.FromResult(true);
-        public Task<SubscriptionImportBatchResult> ProcessAsync(Guid projectId, string environment,
+        public async Task<SubscriptionImportBatchResult> ProcessAsync(Guid projectId, string environment,
             IReadOnlyList<SubscriptionImportItem> items, DateTimeOffset now, CancellationToken ct)
         {
             Called = true; Environment = environment; Items = items;
-            return Task.FromResult(new SubscriptionImportBatchResult(
-                items.Select(i => new SubscriptionImportRowResult(i.RowNumber, "created")).ToList()));
+            if (BeforeProcess is not null)
+            {
+                await BeforeProcess(ct);
+            }
+            return new SubscriptionImportBatchResult(
+                items.Select(i => new SubscriptionImportRowResult(i.RowNumber, "created")).ToList());
         }
     }
 }
