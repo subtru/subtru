@@ -228,8 +228,7 @@ public sealed class SubscriptionImportRepositoryIntegrationTests
                 await update.ExecuteNonQueryAsync(ct);
             }
             var name = "import-race-" + Guid.NewGuid().ToString("N");
-            var connection = new NpgsqlConnectionStringBuilder(conn.ConnectionString) { ApplicationName = name };
-            var racing = new PostgresSubscriptionImportRepository(new NpgsqlConnectionFactory(connection.ConnectionString));
+            var racing = new PostgresSubscriptionImportRepository(CreateNamedConnectionFactory(factory, name));
             var pending = racing.ProcessAsync(project, "production", [new(2, sub)], DateTimeOffset.UtcNow, ct);
             await using (var observer = factory.Create())
             {
@@ -300,12 +299,8 @@ public sealed class SubscriptionImportRepositoryIntegrationTests
                 }
 
                 var applicationName = "provider-race-" + Guid.NewGuid().ToString("N");
-                var connection = new NpgsqlConnectionStringBuilder(conn.ConnectionString)
-                {
-                    ApplicationName = applicationName
-                };
                 var writer = new PostgresSubscriptionWriteRepository(
-                    new NpgsqlConnectionFactory(connection.ConnectionString));
+                    CreateNamedConnectionFactory(factory, applicationName));
                 var sub = Sub(project, provider, "racing-subscription") with
                 {
                     ExternalUserId = "provider-user",
@@ -387,8 +382,7 @@ public sealed class SubscriptionImportRepositoryIntegrationTests
                 await insert.ExecuteNonQueryAsync(ct);
             }
             var name = "binding-race-" + Guid.NewGuid().ToString("N");
-            var connection = new NpgsqlConnectionStringBuilder(conn.ConnectionString) { ApplicationName = name };
-            var writer = new PostgresSubscriptionWriteRepository(new NpgsqlConnectionFactory(connection.ConnectionString));
+            var writer = new PostgresSubscriptionWriteRepository(CreateNamedConnectionFactory(factory, name));
             var pending = writer.UpsertGoogleManualAsync(
                 Sub(project, "google", "racing-token") with { ExternalUserId = "requested-user", Status = "paused" }, null, ct);
             await using (var observer = factory.Create())
@@ -409,6 +403,16 @@ public sealed class SubscriptionImportRepositoryIntegrationTests
             var rows = await new PostgresSubscriptionReadRepository(factory).GetByUserAsync(project, "production", "imported-user", ct);
             Assert.Equal("active", Assert.Single(rows).Status);
         });
+
+    private static NpgsqlConnectionFactory CreateNamedConnectionFactory(NpgsqlConnectionFactory factory, string applicationName)
+    {
+        using var connection = factory.Create();
+        var connectionString = new NpgsqlConnectionStringBuilder(connection.ConnectionString)
+        {
+            ApplicationName = applicationName
+        };
+        return new NpgsqlConnectionFactory(connectionString.ConnectionString);
+    }
 
     private static async Task WithProject(Func<NpgsqlConnectionFactory, NpgsqlConnection, Guid, CancellationToken, Task> test)
     {
