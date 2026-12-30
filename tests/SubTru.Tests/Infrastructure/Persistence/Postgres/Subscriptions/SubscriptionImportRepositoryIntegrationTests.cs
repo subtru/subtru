@@ -117,7 +117,7 @@ public sealed class SubscriptionImportRepositoryIntegrationTests
         {
             var items = Enumerable.Range(0, 500)
                 .Select(i => new SubscriptionImportItem(i + 2, Sub(project, id: $"sub_{i:D5}"))).ToList();
-            items.Add(new(502, Sub(project, id: "zz_failure") with { ProductId = null }));
+            items.Add(new(502, Sub(project, id: "zz_failure") with { ProductId = null! }));
             var error = await Assert.ThrowsAsync<PostgresException>(() =>
                 new PostgresSubscriptionImportRepository(factory).ProcessAsync(project, "production", items, DateTimeOffset.UtcNow, ct));
             Assert.Equal(PostgresErrorCodes.NotNullViolation, error.SqlState);

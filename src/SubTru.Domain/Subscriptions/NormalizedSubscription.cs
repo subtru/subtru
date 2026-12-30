@@ -6,7 +6,7 @@ public sealed record NormalizedSubscription(
     string ExternalUserId,
     string Provider,
     string ProviderSubscriptionId,
-    string? ProductId,
+    string ProductId,
     string? PriceId,
     string Status,
     string? ProviderStatus,
