@@ -534,7 +534,7 @@ Correct the project's provider settings in SubTru or the matching value in the p
 | `google_subscription_acknowledge_configuration_error` | Google Play rejected the credentials when acknowledging the purchase. |
 | `google_access_token_credential_error` | A Google access token could not be issued from the stored credentials. |
 | `google_access_token_token_response_error` | Google returned an unusable access-token response. |
-| `stripe_api_version_mismatch` | The Stripe event's API version does not match the version SubTru is built against. |
+| `stripe_api_version_mismatch` | The Stripe event does not use a `.clover` API version, which SubTru requires. |
 
 #### Environment
 

@@ -111,13 +111,14 @@ public static class StripeWebhookEndpoints
             var providerCreatedAt = ToDateTimeOffset(stripeEvent.Created);
             var providerSubscriptionId = GetProviderSubscriptionId(stripeEvent.Data?.Object);
 
-            if (!string.Equals(stripeEvent.ApiVersion, StripeConfiguration.ApiVersion, StringComparison.Ordinal))
+            if (string.IsNullOrWhiteSpace(stripeEvent.ApiVersion) ||
+                !EventUtility.IsCompatibleApiVersion(stripeEvent.ApiVersion))
             {
                 await TryLogEventAsync(
                     webhookEventLogRepository,
                     CreateLogModel(projectId, environment, stripeEvent.Id, stripeEvent.Type, externalUserId: null,
                         WebhookEventStatus.Failed, "stripe_api_version_mismatch",
-                        "Stripe event API version did not match the Stripe.net API version.",
+                        "Stripe event API version is not compatible with the Stripe.net API version.",
                         providerCreatedAt, receivedAt: now, now, processedAt: null,
                         providerSubscriptionId: providerSubscriptionId),
                     businessMetrics,
