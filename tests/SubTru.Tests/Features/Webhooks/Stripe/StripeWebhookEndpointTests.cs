@@ -104,11 +104,40 @@ public sealed class StripeWebhookEndpointTests : IClassFixture<StripeWebhookWebA
         Assert.Equal("invalid_stripe_signature", body.GetProperty("error").GetString());
     }
 
-    [Fact]
-    public async Task PostStripeWebhook_ApiVersionMismatch_ReturnsOkWithSpecificErrorAndLogsFailure()
+    [Theory]
+    [InlineData("2025-09-30.clover")]
+    [InlineData("2026-01-28.clover")]
+    [InlineData("2026-02-25.clover")]
+    public async Task PostStripeWebhook_CompatibleApiVersion_ProcessesSubscription(string apiVersion)
     {
-        const string eventId = "evt_api_version_mismatch";
-        const string mismatchedApiVersion = "2000-01-01";
+        var eventId = $"evt_compatible_version_{Guid.NewGuid():N}";
+        var timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        using var request = CreateRequest(
+            eventId,
+            apiVersion,
+            timestamp,
+            "customer.subscription.updated",
+            SubscriptionObject(Guid.NewGuid(), timestamp));
+
+        using var response = await _client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var log = Assert.Single(_factory.EventLog.Writes.Where(write => write.EventId == eventId));
+        Assert.Equal(WebhookEventStatus.Success, log.Status);
+        Assert.Null(log.ErrorCode);
+    }
+
+    [Theory]
+    [InlineData("2000-01-01")]
+    [InlineData("2025-08-27.basil")]
+    [InlineData("2026-08-26.dahlia")]
+    [InlineData("2026-11-18.preview")]
+    [InlineData("2026-12-16.endive")]
+    [InlineData(null)]
+    public async Task PostStripeWebhook_ApiVersionMismatch_ReturnsOkWithSpecificErrorAndLogsFailure(
+        string? mismatchedApiVersion)
+    {
+        var eventId = $"evt_api_version_mismatch_{Guid.NewGuid():N}";
         var timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         using var request = CreateRequest(eventId, mismatchedApiVersion, timestamp);
 
@@ -279,7 +308,7 @@ public sealed class StripeWebhookEndpointTests : IClassFixture<StripeWebhookWebA
 
     private static HttpRequestMessage CreateRequest(
         string eventId,
-        string apiVersion,
+        string? apiVersion,
         long timestamp,
         string eventType = "customer.created",
         object? dataObject = null,
